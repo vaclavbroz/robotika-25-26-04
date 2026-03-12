@@ -2,6 +2,13 @@ import * as THREE from "three";
 
 const WORLD_SIZE = 500;
 const TERRAIN_SEGMENTS = 220;
+const GRASS_PATCH_SPACING = 3.6;
+const GRASS_JITTER = 2.9;
+const GRASS_PATCH_DENSITY = 0.96;
+const GRASS_MAX_STEEPNESS = 1.6;
+const GRASS_CHUNK_SIZE = 32;
+const GRASS_RENDER_DISTANCE = 72;
+const GRASS_CLUSTER_RADIUS = 0.8;
 const PLAYER_HEIGHT = 1.55;
 const AVATAR_BALL_RADIUS = 0.75;
 const AVATAR_LABEL_Y = 1.15;
@@ -22,6 +29,9 @@ const INPUT_BUTTON_FORWARD = 1 << 1;
 const INPUT_BUTTON_BACKWARD = 1 << 2;
 const INPUT_BUTTON_LEFT = 1 << 3;
 const INPUT_BUTTON_RIGHT = 1 << 4;
+const INPUT_BUTTON_BOOST = 1 << 5;
+const BASE_FOV = 75;
+const BOOST_FOV = 90;
 const DEBUG_NET = new URLSearchParams(window.location.search).get("debugNet") === "1";
 const WS_PORT = parsePort(import.meta.env.VITE_WS_PORT, 8010);
 
@@ -30,7 +40,7 @@ scene.background = new THREE.Color(0x87c9ff);
 scene.fog = new THREE.Fog(0x87c9ff, 80, 420);
 
 const camera = new THREE.PerspectiveCamera(
-  75,
+  BASE_FOV,
   window.innerWidth / window.innerHeight,
   0.1,
   1000,
@@ -89,6 +99,8 @@ const terrainMaterial = new THREE.MeshStandardMaterial({
 const terrain = new THREE.Mesh(terrainGeometry, terrainMaterial);
 terrain.receiveShadow = true;
 scene.add(terrain);
+const grassSystem = createGrass();
+scene.add(grassSystem.root);
 
 const skyDome = new THREE.Mesh(
   new THREE.SphereGeometry(900, 32, 16),
@@ -104,6 +116,7 @@ const keys = {
   backward: false,
   left: false,
   right: false,
+  boost: false,
 };
 
 const player = {
@@ -169,6 +182,9 @@ const onKey = (pressed) => (event) => {
       break;
     case "KeyD":
       keys.right = pressed;
+      break;
+    case "KeyQ":
+      keys.boost = pressed;
       break;
     case "Space":
       if (pressed) net.jumpQueued = true;
@@ -267,6 +283,7 @@ window.addEventListener("blur", () => {
   keys.backward = false;
   keys.left = false;
   keys.right = false;
+  keys.boost = false;
   dragLookActive = false;
   net.jumpQueued = false;
 });
@@ -291,6 +308,8 @@ function animate() {
   camera.position.copy(player.position);
   cameraTarget.copy(camera.position).addScaledVector(lookDirection, LOOK_AHEAD_DISTANCE);
   camera.lookAt(cameraTarget);
+  updateBoostFov(dt);
+  updateGrassVisibility(player.position);
 
   renderer.render(scene, camera);
 }
@@ -516,7 +535,16 @@ function buildButtonsBitmask() {
   if (keys.backward) mask |= INPUT_BUTTON_BACKWARD;
   if (keys.left) mask |= INPUT_BUTTON_LEFT;
   if (keys.right) mask |= INPUT_BUTTON_RIGHT;
+  if (keys.boost) mask |= INPUT_BUTTON_BOOST;
   return mask;
+}
+
+function updateBoostFov(dt) {
+  const localState = net.playerId ? net.playersById.get(net.playerId) : null;
+  const boosting = localState?.boostActive === true;
+  const targetFov = boosting ? BOOST_FOV : BASE_FOV;
+  camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-dt * 10));
+  camera.updateProjectionMatrix();
 }
 
 function syncLocalPlayerFromServer() {
@@ -1187,6 +1215,150 @@ function terrainBaseForSphereAt(x, z, radius) {
   return requiredCenterY - radius - GROUND_CONTACT_VISUAL_BIAS;
 }
 
+function createGrass() {
+  const bladeGeometry = createGrassBladeGeometry();
+
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xb9e487,
+    roughness: 0.96,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+    vertexColors: true,
+  });
+
+  const color = new THREE.Color();
+  const tint = new THREE.Color();
+  const position = new THREE.Vector3();
+  const scale = new THREE.Vector3();
+  const rotation = new THREE.Euler();
+  const quaternion = new THREE.Quaternion();
+  const matrix = new THREE.Matrix4();
+  const root = new THREE.Group();
+  const chunks = [];
+  const worldMin = -WORLD_SIZE * 0.5;
+  const worldMax = WORLD_SIZE * 0.5;
+
+  for (let chunkX = worldMin; chunkX < worldMax; chunkX += GRASS_CHUNK_SIZE) {
+    for (let chunkZ = worldMin; chunkZ < worldMax; chunkZ += GRASS_CHUNK_SIZE) {
+      const matrices = [];
+      const colors = [];
+
+      const chunkMaxX = Math.min(chunkX + GRASS_CHUNK_SIZE, worldMax);
+      const chunkMaxZ = Math.min(chunkZ + GRASS_CHUNK_SIZE, worldMax);
+
+      for (let x = chunkX; x < chunkMaxX; x += GRASS_PATCH_SPACING) {
+        for (let z = chunkZ; z < chunkMaxZ; z += GRASS_PATCH_SPACING) {
+          if (rand2(x * 0.37, z * 0.37) > GRASS_PATCH_DENSITY) {
+            continue;
+          }
+
+          const px = x + (rand2(x * 0.11, z * 0.19) * 2 - 1) * GRASS_JITTER;
+          const pz = z + (rand2(x * 0.23, z * 0.07) * 2 - 1) * GRASS_JITTER;
+          const slope = terrainSteepness(px, pz);
+          if (slope > GRASS_MAX_STEEPNESS) {
+            continue;
+          }
+
+          const clusterCount = 10 + Math.floor(rand2(x * 0.17, z * 0.17) * 9);
+          for (let bladeIndex = 0; bladeIndex < clusterCount; bladeIndex += 1) {
+            const localSeed = bladeIndex + 1;
+            const angle = rand2(x * (0.31 + localSeed), z * (0.29 + localSeed)) * Math.PI * 2;
+            const distance = rand2(x * (0.43 + localSeed), z * (0.47 + localSeed)) * GRASS_CLUSTER_RADIUS;
+            const bx = px + Math.cos(angle) * distance;
+            const bz = pz + Math.sin(angle) * distance;
+
+            if (bx < chunkX || bx >= chunkMaxX || bz < chunkZ || bz >= chunkMaxZ) {
+              continue;
+            }
+
+            const bladeSlope = terrainSteepness(bx, bz);
+            if (bladeSlope > GRASS_MAX_STEEPNESS) {
+              continue;
+            }
+
+            const height = terrainHeight(bx, bz);
+            position.set(bx, height - 0.01, bz);
+
+            const width = THREE.MathUtils.lerp(0.8, 1.08, rand2(x * (0.41 + localSeed), z * (0.37 + localSeed)));
+            const bladeHeight = THREE.MathUtils.lerp(0.9, 1.28, rand2(x * (0.53 + localSeed), z * (0.59 + localSeed)));
+            scale.set(width, bladeHeight, 1);
+
+            rotation.set(
+              THREE.MathUtils.degToRad(THREE.MathUtils.lerp(-10, 10, rand2(x * (0.61 + localSeed), z * (0.67 + localSeed)))),
+              rand2(x * (0.29 + localSeed), z * (0.23 + localSeed)) * Math.PI * 2,
+              THREE.MathUtils.degToRad(THREE.MathUtils.lerp(-8, 8, rand2(x * (0.71 + localSeed), z * (0.73 + localSeed)))),
+            );
+            quaternion.setFromEuler(rotation);
+
+            matrix.compose(position, quaternion, scale);
+            matrices.push(matrix.clone());
+
+            color.setRGB(0.75, 0.89, 0.47);
+            tint.setRGB(
+              THREE.MathUtils.lerp(0.98, 1.18, rand2(x * (0.83 + localSeed), z * (0.79 + localSeed))),
+              THREE.MathUtils.lerp(1.0, 1.2, rand2(x * (0.97 + localSeed), z * (0.89 + localSeed))),
+              THREE.MathUtils.lerp(0.92, 1.1, rand2(x * (1.09 + localSeed), z * (0.91 + localSeed))),
+            );
+            colors.push(color.clone().multiply(tint));
+          }
+        }
+      }
+
+      if (matrices.length === 0) {
+        continue;
+      }
+
+      const grass = new THREE.InstancedMesh(bladeGeometry, material, matrices.length);
+      grass.castShadow = true;
+      grass.receiveShadow = false;
+      grass.frustumCulled = false;
+      for (let i = 0; i < matrices.length; i += 1) {
+        grass.setMatrixAt(i, matrices[i]);
+        grass.setColorAt(i, colors[i]);
+      }
+      grass.instanceMatrix.needsUpdate = true;
+      if (grass.instanceColor) {
+        grass.instanceColor.needsUpdate = true;
+      }
+
+      root.add(grass);
+      chunks.push({
+        mesh: grass,
+        centerX: chunkX + (chunkMaxX - chunkX) * 0.5,
+        centerZ: chunkZ + (chunkMaxZ - chunkZ) * 0.5,
+      });
+    }
+  }
+
+  return { root, chunks };
+}
+
+function createGrassBladeGeometry() {
+  const positions = new Float32Array([
+    -0.04, 0.0, 0.0,
+    0.04, 0.0, 0.0,
+    -0.028, 0.2, 0.0,
+    0.028, 0.2, 0.0,
+    -0.018, 0.38, 0.0,
+    0.018, 0.38, 0.0,
+    0.0, 0.58, 0.0,
+  ]);
+
+  const indices = [
+    0, 1, 2,
+    1, 3, 2,
+    2, 3, 4,
+    3, 5, 4,
+    4, 5, 6,
+  ];
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 function fbm(x, z, octaves, lacunarity, gain) {
   let sum = 0;
   let amp = 1;
@@ -1227,6 +1399,22 @@ function smoothstep(t) {
 function rand2(x, z) {
   const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123;
   return s - Math.floor(s);
+}
+
+function terrainSteepness(x, z) {
+  const sampleOffset = 1.4;
+  const dx = terrainHeight(x + sampleOffset, z) - terrainHeight(x - sampleOffset, z);
+  const dz = terrainHeight(x, z + sampleOffset) - terrainHeight(x, z - sampleOffset);
+  return Math.hypot(dx, dz);
+}
+
+function updateGrassVisibility(targetPosition) {
+  const maxDistanceSq = GRASS_RENDER_DISTANCE * GRASS_RENDER_DISTANCE;
+  for (const chunk of grassSystem.chunks) {
+    const dx = chunk.centerX - targetPosition.x;
+    const dz = chunk.centerZ - targetPosition.z;
+    chunk.mesh.visible = (dx * dx) + (dz * dz) <= maxDistanceSq;
+  }
 }
 
 function sanitizeNickname(rawName) {

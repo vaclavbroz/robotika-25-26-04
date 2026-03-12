@@ -11,6 +11,10 @@ export class PlayerState {
     moveZ,
     yaw,
     pitch,
+    boostRequested,
+    boostActive,
+    boostRemainingSeconds,
+    boostCooldownRemainingSeconds,
     avatar,
   }) {
     this.playerId = playerId;
@@ -24,6 +28,10 @@ export class PlayerState {
     this.moveZ = moveZ;
     this.yaw = yaw;
     this.pitch = pitch;
+    this.boostRequested = boostRequested;
+    this.boostActive = boostActive;
+    this.boostRemainingSeconds = boostRemainingSeconds;
+    this.boostCooldownRemainingSeconds = boostCooldownRemainingSeconds;
     this.avatar = {
       color: normalizeAvatarColor(avatar?.color),
       pattern: sanitizeAvatarPattern(avatar?.pattern),
@@ -43,6 +51,10 @@ export class PlayerState {
       moveZ: 0,
       yaw: 0,
       pitch: 0,
+      boostRequested: false,
+      boostActive: false,
+      boostRemainingSeconds: 15,
+      boostCooldownRemainingSeconds: 0,
       avatar: {
         color: "#3c74d4",
         pattern: "stripes",
@@ -86,19 +98,51 @@ export class PlayerState {
     if (input.jumpRequested) {
       this.requestJump();
     }
+
+    this.boostRequested = input.boostRequested === true;
   }
 
   simulateTick(dtSeconds, config) {
+    const nextBoostCooldown = Math.max(0, this.boostCooldownRemainingSeconds - dtSeconds);
+    this.boostCooldownRemainingSeconds = nextBoostCooldown;
+
+    if (!this.boostActive && this.boostCooldownRemainingSeconds <= 0) {
+      this.boostRemainingSeconds = config.boostDurationSeconds;
+    }
+
+    if (
+      this.boostRequested &&
+      !this.boostActive &&
+      this.boostRemainingSeconds > 0 &&
+      this.boostCooldownRemainingSeconds <= 0
+    ) {
+      this.boostActive = true;
+    }
+
+    if (this.boostActive) {
+      this.boostRemainingSeconds = Math.max(0, this.boostRemainingSeconds - dtSeconds);
+      if (!this.boostRequested || this.boostRemainingSeconds <= 0) {
+        this.boostActive = false;
+        this.boostRemainingSeconds = 0;
+        this.boostCooldownRemainingSeconds = config.boostCooldownSeconds;
+      }
+    }
+
+    const speedMultiplier = this.boostActive ? config.boostMultiplier : 1;
     const control = this.onGround ? 1 : config.airControl;
-    const accelStep = config.maxAcceleration * control * dtSeconds;
+    const accelStep = config.maxAcceleration * speedMultiplier * control * dtSeconds;
 
     this.velocity.x += this.moveX * accelStep;
     this.velocity.z += this.moveZ * accelStep;
 
-    const friction = this.onGround ? config.friction : config.airFriction;
+    const frictionMultiplier = this.boostActive ? (config.boostFrictionMultiplier ?? 1) : 1;
+    const friction = (this.onGround ? config.friction : config.airFriction) * frictionMultiplier;
     applyHorizontalFriction(this.velocity, friction * dtSeconds);
 
-    clampHorizontalSpeed(this.velocity, config.maxBumpSpeed ?? config.maxSpeed);
+    clampHorizontalSpeed(
+      this.velocity,
+      (config.maxBumpSpeed ?? config.maxSpeed) * speedMultiplier,
+    );
 
     const cooldown = Math.max(0, this.jumpCooldownRemaining - dtSeconds);
     this.jumpCooldownRemaining = cooldown;
@@ -149,6 +193,9 @@ export class PlayerState {
       name: this.name,
       yaw: this.yaw,
       pitch: this.pitch,
+      boostActive: this.boostActive,
+      boostRemainingSeconds: this.boostRemainingSeconds,
+      boostCooldownRemainingSeconds: this.boostCooldownRemainingSeconds,
       avatar: this.avatar,
     };
   }

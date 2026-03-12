@@ -15,8 +15,9 @@ const INPUT_BUTTON_FORWARD = 1 << 1;
 const INPUT_BUTTON_BACKWARD = 1 << 2;
 const INPUT_BUTTON_LEFT = 1 << 3;
 const INPUT_BUTTON_RIGHT = 1 << 4;
+const INPUT_BUTTON_BOOST = 1 << 5;
 const SIMULATION_CONFIG = {
-  gravity: 24.0,
+  gravity: 6.0,
   jumpSpeed: 8.0,
   jumpCooldownSeconds: 0.35,
   groundY: 0,
@@ -30,6 +31,10 @@ const SIMULATION_CONFIG = {
   playerCollisionRadius: 0.75,
   playerCollisionRestitution: 0.93,
   playerCollisionIterations: 3,
+  boostMultiplier: 3.0,
+  boostFrictionMultiplier: 0.45,
+  boostDurationSeconds: 15.0,
+  boostCooldownSeconds: 10.0,
 };
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const PORT = Number(process.env.PORT || 8010);
@@ -303,6 +308,7 @@ function parseInputMessage(message) {
     yaw: typeof message.yaw === "number" ? message.yaw : 0,
     pitch: typeof message.pitch === "number" ? message.pitch : 0,
     jumpRequested: (buttonsBitmask & INPUT_BUTTON_JUMP) !== 0,
+    boostRequested: (buttonsBitmask & INPUT_BUTTON_BOOST) !== 0,
   };
 }
 
