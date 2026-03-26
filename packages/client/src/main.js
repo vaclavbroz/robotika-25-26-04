@@ -33,7 +33,7 @@ const INPUT_BUTTON_BOOST = 1 << 5;
 const BASE_FOV = 75;
 const BOOST_FOV = 90;
 const DEBUG_NET = new URLSearchParams(window.location.search).get("debugNet") === "1";
-const WS_PORT = parsePort(import.meta.env.VITE_WS_PORT, 8010);
+const WS_PORT = parsePort(import.meta.env.VITE_WS_PORT, 9004);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87c9ff);

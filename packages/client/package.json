@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "run": "vite preview --host"
+    "dev": "node ./scripts/run-vite.mjs",
+    "build": "node ./scripts/run-vite.mjs build",
+    "run": "node ./scripts/run-vite.mjs preview --host"
   },
   "dependencies": {
     "three": "^0.162.0"
