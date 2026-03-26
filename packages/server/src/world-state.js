@@ -1,4 +1,5 @@
 import { PlayerState } from "./player-state.js";
+import { minimumPlayerYAt } from "./water-boundary.js";
 
 export class WorldState {
   constructor() {
@@ -183,8 +184,9 @@ function clamp01(value) {
 }
 
 function enforceGroundContact(player, config) {
-  if (player.position.y <= config.groundY) {
-    player.position.y = config.groundY;
+  const minY = Math.max(config.groundY, minimumPlayerYAt(player.position.x, player.position.z));
+  if (player.position.y <= minY) {
+    player.position.y = minY;
     if (player.velocity.y < 0) {
       player.velocity.y = 0;
     }

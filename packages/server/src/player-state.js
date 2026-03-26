@@ -1,3 +1,5 @@
+import { minimumPlayerYAt } from "./water-boundary.js";
+
 export class PlayerState {
   constructor({
     playerId,
@@ -159,8 +161,9 @@ export class PlayerState {
     this.position.y += this.velocity.y * dtSeconds;
     this.position.z += this.velocity.z * dtSeconds;
 
-    if (this.position.y <= config.groundY) {
-      this.position.y = config.groundY;
+    const minY = Math.max(config.groundY, minimumPlayerYAt(this.position.x, this.position.z));
+    if (this.position.y <= minY) {
+      this.position.y = minY;
       this.velocity.y = 0;
       this.onGround = true;
     } else {

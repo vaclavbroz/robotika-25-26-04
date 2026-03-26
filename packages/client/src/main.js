@@ -9,6 +9,13 @@ const GRASS_MAX_STEEPNESS = 1.6;
 const GRASS_CHUNK_SIZE = 32;
 const GRASS_RENDER_DISTANCE = 72;
 const GRASS_CLUSTER_RADIUS = 0.8;
+const TREE_PATCH_SPACING = 14;
+const TREE_JITTER = 6.5;
+const TREE_PATCH_DENSITY = 0.72;
+const TREE_MAX_STEEPNESS = 0.95;
+const TREE_CHUNK_SIZE = 40;
+const TREE_RENDER_DISTANCE = 150;
+const WATER_LEVEL = -2.8;
 const PLAYER_HEIGHT = 1.55;
 const AVATAR_BALL_RADIUS = 0.75;
 const AVATAR_LABEL_Y = 1.15;
@@ -101,6 +108,10 @@ terrain.receiveShadow = true;
 scene.add(terrain);
 const grassSystem = createGrass();
 scene.add(grassSystem.root);
+const forestSystem = createForest();
+scene.add(forestSystem.root);
+const waterSystem = createWater();
+scene.add(waterSystem);
 
 const skyDome = new THREE.Mesh(
   new THREE.SphereGeometry(900, 32, 16),
@@ -318,6 +329,7 @@ function animate() {
   camera.lookAt(cameraTarget);
   updateBoostFov(dt);
   updateGrassVisibility(player.position);
+  updateForestVisibility(player.position);
 
   renderer.render(scene, camera);
 }
@@ -595,7 +607,7 @@ function syncLocalPlayerFromServer() {
   const z = sample ? sample.z : Number(authoritative.position.z) || 0;
   const y = sample ? sample.y : Number(authoritative.position.y) || 0;
   const terrainY = terrainBaseForSphereAt(x, z, AVATAR_BALL_RADIUS);
-  const worldY = terrainY + Math.max(0, y);
+  const worldY = Math.max(terrainY + Math.max(0, y), WATER_LEVEL + 0.34);
   player.position.set(x, worldY + PLAYER_HEIGHT, z);
 }
 
@@ -615,7 +627,7 @@ function syncRenderedPlayersFromServer() {
     const y = Number(position.y) || 0;
     const z = Number(position.z) || 0;
     const terrainY = terrainBaseForSphereAt(x, z, AVATAR_BALL_RADIUS);
-    const worldY = terrainY + Math.max(0, y);
+    const worldY = Math.max(terrainY + Math.max(0, y), WATER_LEVEL + 0.34);
     const avatar = getOrCreatePlayerAvatar(playerId);
     avatar.root.position.set(x, worldY + AVATAR_BALL_RADIUS, z);
     updateAvatarRolling(avatar);
@@ -1277,8 +1289,11 @@ function terrainHeight(x, z) {
   const mountains = fbm(x * 0.01, z * 0.01, 4, 2.0, 0.5) * (6.0 + roughness * 11.0);
   const hills = fbm(x * 0.03, z * 0.03, 3, 2.1, 0.55) * (2.8 + roughness * 3.4);
   const ripples = fbm(x * 0.085, z * 0.085, 2, 2.0, 0.5) * 0.9;
+  const baseHeight = mountains + hills + ripples;
+  const riverbed = carveRiver(x, z);
+  const lakes = carveLakes(x, z);
 
-  return mountains + hills + ripples;
+  return Math.min(baseHeight, riverbed, lakes);
 }
 
 function terrainBaseForSphereAt(x, z, radius) {
@@ -1343,6 +1358,9 @@ function createGrass() {
 
           const px = x + (rand2(x * 0.11, z * 0.19) * 2 - 1) * GRASS_JITTER;
           const pz = z + (rand2(x * 0.23, z * 0.07) * 2 - 1) * GRASS_JITTER;
+          if (isWaterArea(px, pz)) {
+            continue;
+          }
           const slope = terrainSteepness(px, pz);
           if (slope > GRASS_MAX_STEEPNESS) {
             continue;
@@ -1357,6 +1375,9 @@ function createGrass() {
             const bz = pz + Math.sin(angle) * distance;
 
             if (bx < chunkX || bx >= chunkMaxX || bz < chunkZ || bz >= chunkMaxZ) {
+              continue;
+            }
+            if (isWaterArea(bx, bz)) {
               continue;
             }
 
@@ -1448,6 +1469,250 @@ function createGrassBladeGeometry() {
   return geometry;
 }
 
+function createForest() {
+  const trunkGeometry = new THREE.CylinderGeometry(0.18, 0.34, 1, 9, 1);
+  const canopyGeometry = new THREE.ConeGeometry(1.1, 1, 9, 1);
+  const trunkMaterial = new THREE.MeshStandardMaterial({
+    color: 0x6f4d2d,
+    roughness: 0.94,
+    metalness: 0.01,
+  });
+  const canopyMaterial = new THREE.MeshStandardMaterial({
+    color: 0x2f6f2c,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+
+  const position = new THREE.Vector3();
+  const scale = new THREE.Vector3();
+  const rotation = new THREE.Euler();
+  const quaternion = new THREE.Quaternion();
+  const matrix = new THREE.Matrix4();
+  const root = new THREE.Group();
+  const chunks = [];
+  const worldMin = -WORLD_SIZE * 0.5;
+  const worldMax = WORLD_SIZE * 0.5;
+
+  for (let chunkX = worldMin; chunkX < worldMax; chunkX += TREE_CHUNK_SIZE) {
+    for (let chunkZ = worldMin; chunkZ < worldMax; chunkZ += TREE_CHUNK_SIZE) {
+      const trunkMatrices = [];
+      const canopyMatrices = [];
+
+      const chunkMaxX = Math.min(chunkX + TREE_CHUNK_SIZE, worldMax);
+      const chunkMaxZ = Math.min(chunkZ + TREE_CHUNK_SIZE, worldMax);
+
+      for (let x = chunkX; x < chunkMaxX; x += TREE_PATCH_SPACING) {
+        for (let z = chunkZ; z < chunkMaxZ; z += TREE_PATCH_SPACING) {
+          if (rand2(x * 0.051, z * 0.043) > TREE_PATCH_DENSITY) {
+            continue;
+          }
+
+          const px = x + (rand2(x * 0.13, z * 0.17) * 2 - 1) * TREE_JITTER;
+          const pz = z + (rand2(x * 0.19, z * 0.11) * 2 - 1) * TREE_JITTER;
+          if (isWaterArea(px, pz)) {
+            continue;
+          }
+          const slope = terrainSteepness(px, pz);
+          if (slope > TREE_MAX_STEEPNESS) {
+            continue;
+          }
+
+          const groundY = terrainHeight(px, pz);
+          const yaw = rand2(x * 0.23, z * 0.29) * Math.PI * 2;
+          const trunkHeight = THREE.MathUtils.lerp(9.5, 16.5, rand2(x * 0.31, z * 0.37));
+          const trunkWidth = THREE.MathUtils.lerp(0.75, 1.2, rand2(x * 0.41, z * 0.47));
+          const crownHeight = THREE.MathUtils.lerp(5.4, 9.8, rand2(x * 0.53, z * 0.59));
+          const crownWidth = THREE.MathUtils.lerp(3.8, 5.9, rand2(x * 0.61, z * 0.67));
+
+          rotation.set(0, yaw, 0);
+          quaternion.setFromEuler(rotation);
+
+          position.set(px, groundY + trunkHeight * 0.5, pz);
+          scale.set(trunkWidth, trunkHeight, trunkWidth);
+          matrix.compose(position, quaternion, scale);
+          trunkMatrices.push(matrix.clone());
+
+          position.set(px, groundY + trunkHeight + crownHeight * 0.38, pz);
+          scale.set(crownWidth, crownHeight, crownWidth);
+          matrix.compose(position, quaternion, scale);
+          canopyMatrices.push(matrix.clone());
+        }
+      }
+
+      if (trunkMatrices.length === 0) {
+        continue;
+      }
+
+      const trunks = new THREE.InstancedMesh(trunkGeometry, trunkMaterial, trunkMatrices.length);
+      trunks.castShadow = true;
+      trunks.receiveShadow = true;
+      trunks.frustumCulled = false;
+
+      const canopies = new THREE.InstancedMesh(canopyGeometry, canopyMaterial, canopyMatrices.length);
+      canopies.castShadow = true;
+      canopies.receiveShadow = true;
+      canopies.frustumCulled = false;
+
+      for (let i = 0; i < trunkMatrices.length; i += 1) {
+        trunks.setMatrixAt(i, trunkMatrices[i]);
+        canopies.setMatrixAt(i, canopyMatrices[i]);
+      }
+
+      trunks.instanceMatrix.needsUpdate = true;
+      canopies.instanceMatrix.needsUpdate = true;
+
+      root.add(trunks, canopies);
+      chunks.push({
+        trunks,
+        canopies,
+        centerX: chunkX + (chunkMaxX - chunkX) * 0.5,
+        centerZ: chunkZ + (chunkMaxZ - chunkZ) * 0.5,
+      });
+    }
+  }
+
+  return { root, chunks };
+}
+
+function createWater() {
+  const root = new THREE.Group();
+  const waterMaterial = new THREE.MeshStandardMaterial({
+    color: 0x1f4e78,
+    roughness: 0.1,
+    metalness: 0.12,
+    side: THREE.DoubleSide,
+  });
+
+  const riverShape = new THREE.Shape();
+  const riverStartX = -WORLD_SIZE * 0.5 - 20;
+  const riverEndX = WORLD_SIZE * 0.5 + 20;
+  const riverStep = 10;
+  const riverUpper = [];
+  const riverLower = [];
+
+  for (let x = riverStartX; x <= riverEndX; x += riverStep) {
+    const centerZ = riverCenterZ(x);
+    const halfWidth = riverHalfWidth(x);
+    riverUpper.push(new THREE.Vector2(x, centerZ + halfWidth));
+    riverLower.push(new THREE.Vector2(x, centerZ - halfWidth));
+  }
+
+  riverShape.moveTo(riverUpper[0].x, riverUpper[0].y);
+  for (let i = 1; i < riverUpper.length; i += 1) {
+    riverShape.lineTo(riverUpper[i].x, riverUpper[i].y);
+  }
+  for (let i = riverLower.length - 1; i >= 0; i -= 1) {
+    riverShape.lineTo(riverLower[i].x, riverLower[i].y);
+  }
+  riverShape.closePath();
+
+  const riverGeometry = createWaterVolumeGeometry(riverShape, 8);
+  const river = new THREE.Mesh(riverGeometry, waterMaterial);
+  river.position.y = WATER_LEVEL + 0.34;
+  river.receiveShadow = true;
+  river.castShadow = true;
+  root.add(river);
+
+  const lakes = [
+    { x: -168, z: -112, radiusX: 44, radiusZ: 32, rotation: 0.28 },
+    { x: 146, z: -134, radiusX: 38, radiusZ: 29, rotation: -0.42 },
+    { x: -126, z: 128, radiusX: 34, radiusZ: 36, rotation: 0.16 },
+    { x: 124, z: 106, radiusX: 48, radiusZ: 31, rotation: -0.24 },
+  ];
+
+  for (const lake of lakes) {
+    const lakeShape = new THREE.Shape();
+    const segments = 64;
+    for (let i = 0; i <= segments; i += 1) {
+      const angle = (i / segments) * Math.PI * 2;
+      const localX = Math.cos(angle) * lake.radiusX;
+      const localZ = Math.sin(angle) * lake.radiusZ;
+      const rotatedX = localX * Math.cos(lake.rotation) - localZ * Math.sin(lake.rotation);
+      const rotatedZ = localX * Math.sin(lake.rotation) + localZ * Math.cos(lake.rotation);
+      if (i === 0) {
+        lakeShape.moveTo(rotatedX, rotatedZ);
+      } else {
+        lakeShape.lineTo(rotatedX, rotatedZ);
+      }
+    }
+    lakeShape.closePath();
+
+    const geometry = createWaterVolumeGeometry(lakeShape, 9);
+    const mesh = new THREE.Mesh(geometry, waterMaterial);
+    mesh.position.set(lake.x, WATER_LEVEL + 0.32, lake.z);
+    mesh.receiveShadow = true;
+    mesh.castShadow = true;
+    root.add(mesh);
+  }
+
+  return root;
+}
+
+function createWaterVolumeGeometry(shape, depth) {
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: false,
+    curveSegments: 48,
+  });
+  geometry.rotateX(Math.PI / 2);
+  geometry.translate(0, 0, depth);
+  return geometry;
+}
+
+function carveRiver(x, z) {
+  const centerZ = riverCenterZ(x);
+  const halfWidth = riverHalfWidth(x);
+  const normalizedDistance = Math.abs(z - centerZ) / halfWidth;
+  if (normalizedDistance >= 1.4) {
+    return Infinity;
+  }
+
+  const channel = smoothPulse(1 - THREE.MathUtils.clamp(normalizedDistance, 0, 1));
+  const bank = smoothPulse(1 - THREE.MathUtils.clamp((normalizedDistance - 1) / 0.4, 0, 1));
+  return WATER_LEVEL - 3.6 * channel - 0.8 * bank;
+}
+
+function carveLakes(x, z) {
+  const lakes = [
+    { x: -168, z: -112, radiusX: 44, radiusZ: 32, floor: WATER_LEVEL - 4.6, shore: 18, rotation: 0.28 },
+    { x: 146, z: -134, radiusX: 38, radiusZ: 29, floor: WATER_LEVEL - 4.2, shore: 16, rotation: -0.42 },
+    { x: -126, z: 128, radiusX: 34, radiusZ: 36, floor: WATER_LEVEL - 4.0, shore: 17, rotation: 0.16 },
+    { x: 124, z: 106, radiusX: 48, radiusZ: 31, floor: WATER_LEVEL - 4.8, shore: 20, rotation: -0.24 },
+  ];
+
+  let carvedHeight = Infinity;
+  for (const lake of lakes) {
+    const dx = x - lake.x;
+    const dz = z - lake.z;
+    const cos = Math.cos(lake.rotation);
+    const sin = Math.sin(lake.rotation);
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    const normalized = Math.hypot(lx / lake.radiusX, lz / lake.radiusZ);
+    if (normalized > 1.5) {
+      continue;
+    }
+
+    const basin = smoothPulse(1 - THREE.MathUtils.clamp(normalized, 0, 1));
+    const shore = 1 - THREE.MathUtils.clamp((normalized - 1) / (lake.shore / Math.max(lake.radiusX, lake.radiusZ)), 0, 1);
+    carvedHeight = Math.min(carvedHeight, lake.floor * basin + (WATER_LEVEL - 0.3) * (1 - basin) - 1.1 * shore);
+  }
+
+  return carvedHeight;
+}
+
+function riverCenterZ(x) {
+  return Math.sin(x * 0.012) * 46 + Math.sin(x * 0.031) * 18;
+}
+
+function riverHalfWidth(x) {
+  return 24 + Math.sin(x * 0.018 + 0.9) * 5 + Math.sin(x * 0.041) * 3;
+}
+
+function isWaterArea(x, z) {
+  return terrainHeight(x, z) <= WATER_LEVEL + 0.2;
+}
+
 function fbm(x, z, octaves, lacunarity, gain) {
   let sum = 0;
   let amp = 1;
@@ -1485,6 +1750,11 @@ function smoothstep(t) {
   return t * t * (3 - 2 * t);
 }
 
+function smoothPulse(t) {
+  const clamped = THREE.MathUtils.clamp(t, 0, 1);
+  return clamped * clamped * (3 - 2 * clamped);
+}
+
 function rand2(x, z) {
   const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123;
   return s - Math.floor(s);
@@ -1503,6 +1773,17 @@ function updateGrassVisibility(targetPosition) {
     const dx = chunk.centerX - targetPosition.x;
     const dz = chunk.centerZ - targetPosition.z;
     chunk.mesh.visible = (dx * dx) + (dz * dz) <= maxDistanceSq;
+  }
+}
+
+function updateForestVisibility(targetPosition) {
+  const maxDistanceSq = TREE_RENDER_DISTANCE * TREE_RENDER_DISTANCE;
+  for (const chunk of forestSystem.chunks) {
+    const dx = chunk.centerX - targetPosition.x;
+    const dz = chunk.centerZ - targetPosition.z;
+    const visible = (dx * dx) + (dz * dz) <= maxDistanceSq;
+    chunk.trunks.visible = visible;
+    chunk.canopies.visible = visible;
   }
 }
 
