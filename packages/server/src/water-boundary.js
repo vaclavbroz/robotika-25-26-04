@@ -1,25 +1,34 @@
 const WORLD_SIZE = 500;
-const WATER_LEVEL = -2.8;
+const WATER_LEVEL = -4.4;
 const WATER_SURFACE_Y = WATER_LEVEL + 0.34;
 const PLAYER_RADIUS = 0.75;
 const GROUND_CONTACT_VISUAL_BIAS = 0.03;
+const BRIDGE_CENTER_X = 0;
+const BRIDGE_CENTER_Z = 0;
+const BRIDGE_DECK_Y = WATER_SURFACE_Y + 1.5;
+const BRIDGE_LENGTH = 74;
+const BRIDGE_WIDTH = 8;
+const BRIDGE_MARGIN = 1.2;
 
 export function minimumPlayerYAt(x, z) {
   const terrainBase = terrainBaseForSphereAt(x, z, PLAYER_RADIUS);
-  return Math.max(0, WATER_SURFACE_Y - terrainBase);
+  const bridgeSurfaceY = bridgeDeckSurfaceYAt(x, z);
+  if (bridgeSurfaceY === null) {
+    return 0;
+  }
+  return Math.max(0, bridgeSurfaceY - terrainBase);
 }
 
 function terrainHeight(x, z) {
   const distanceFromCenter = Math.hypot(x, z);
-  const centerRadius = WORLD_SIZE * 0.2;
-  const transition = WORLD_SIZE * 0.25;
+  const centerRadius = WORLD_SIZE * 0.34;
+  const transition = WORLD_SIZE * 0.22;
   const t = clamp((distanceFromCenter - centerRadius) / transition, 0, 1);
-  const roughness = smoothstep(t);
+  const edgeLift = smoothstep(t);
 
-  const mountains = fbm(x * 0.01, z * 0.01, 4, 2.0, 0.5) * (6.0 + roughness * 11.0);
-  const hills = fbm(x * 0.03, z * 0.03, 3, 2.1, 0.55) * (2.8 + roughness * 3.4);
-  const ripples = fbm(x * 0.085, z * 0.085, 2, 2.0, 0.5) * 0.9;
-  const baseHeight = mountains + hills + ripples;
+  const broad = fbm(x * 0.006, z * 0.006, 2, 2.0, 0.5) * 1.2;
+  const soft = fbm(x * 0.016, z * 0.016, 2, 2.0, 0.5) * 0.55;
+  const baseHeight = 1.9 + broad + soft + edgeLift * 1.8;
   const riverbed = carveRiver(x, z);
   const lakes = carveLakes(x, z);
 
@@ -52,21 +61,21 @@ function carveRiver(x, z) {
   const centerZ = riverCenterZ(x);
   const halfWidth = riverHalfWidth(x);
   const normalizedDistance = Math.abs(z - centerZ) / halfWidth;
-  if (normalizedDistance >= 1.4) {
+  if (normalizedDistance >= 1.15) {
     return Infinity;
   }
 
   const channel = smoothPulse(1 - clamp(normalizedDistance, 0, 1));
-  const bank = smoothPulse(1 - clamp((normalizedDistance - 1) / 0.4, 0, 1));
-  return WATER_LEVEL - 3.6 * channel - 0.8 * bank;
+  const bank = smoothPulse(1 - clamp((normalizedDistance - 1) / 0.15, 0, 1));
+  return WATER_LEVEL - 0.72 * channel - 0.12 * bank;
 }
 
 function carveLakes(x, z) {
   const lakes = [
-    { x: -168, z: -112, radiusX: 44, radiusZ: 32, floor: WATER_LEVEL - 4.6, shore: 18, rotation: 0.28 },
-    { x: 146, z: -134, radiusX: 38, radiusZ: 29, floor: WATER_LEVEL - 4.2, shore: 16, rotation: -0.42 },
-    { x: -126, z: 128, radiusX: 34, radiusZ: 36, floor: WATER_LEVEL - 4.0, shore: 17, rotation: 0.16 },
-    { x: 124, z: 106, radiusX: 48, radiusZ: 31, floor: WATER_LEVEL - 4.8, shore: 20, rotation: -0.24 },
+    { x: -168, z: -112, radiusX: 44, radiusZ: 32, floor: WATER_LEVEL - 0.66, shore: 10, rotation: 0.28 },
+    { x: 146, z: -134, radiusX: 38, radiusZ: 29, floor: WATER_LEVEL - 0.66, shore: 10, rotation: -0.42 },
+    { x: -126, z: 128, radiusX: 34, radiusZ: 36, floor: WATER_LEVEL - 0.62, shore: 10, rotation: 0.16 },
+    { x: 124, z: 106, radiusX: 48, radiusZ: 31, floor: WATER_LEVEL - 0.72, shore: 11, rotation: -0.24 },
   ];
 
   let carvedHeight = Infinity;
@@ -78,24 +87,39 @@ function carveLakes(x, z) {
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
     const normalized = Math.hypot(lx / lake.radiusX, lz / lake.radiusZ);
-    if (normalized > 1.5) {
+    if (normalized > 1.18) {
       continue;
     }
 
     const basin = smoothPulse(1 - clamp(normalized, 0, 1));
     const shore = 1 - clamp((normalized - 1) / (lake.shore / Math.max(lake.radiusX, lake.radiusZ)), 0, 1);
-    carvedHeight = Math.min(carvedHeight, lake.floor * basin + (WATER_LEVEL - 0.3) * (1 - basin) - 1.1 * shore);
+    carvedHeight = Math.min(
+      carvedHeight,
+      lake.floor * basin + (WATER_LEVEL + 0.06) * (1 - basin) - 0.1 * shore,
+    );
   }
 
   return carvedHeight;
 }
 
 function riverCenterZ(x) {
-  return Math.sin(x * 0.012) * 46 + Math.sin(x * 0.031) * 18;
+  return Math.sin(x * 0.01) * 18 + Math.sin(x * 0.024) * 7;
 }
 
 function riverHalfWidth(x) {
-  return 24 + Math.sin(x * 0.018 + 0.9) * 5 + Math.sin(x * 0.041) * 3;
+  return 28 + Math.sin(x * 0.014 + 0.9) * 2;
+}
+
+function bridgeDeckSurfaceYAt(x, z) {
+  const localX = x - BRIDGE_CENTER_X;
+  const localZ = z - BRIDGE_CENTER_Z;
+  if (Math.abs(localX) > (BRIDGE_WIDTH * 0.5) + BRIDGE_MARGIN) {
+    return null;
+  }
+  if (Math.abs(localZ) > (BRIDGE_LENGTH * 0.5) + BRIDGE_MARGIN) {
+    return null;
+  }
+  return BRIDGE_DECK_Y + 0.4;
 }
 
 function fbm(x, z, octaves, lacunarity, gain) {

@@ -2,20 +2,30 @@ import * as THREE from "three";
 
 const WORLD_SIZE = 500;
 const TERRAIN_SEGMENTS = 220;
-const GRASS_PATCH_SPACING = 3.6;
-const GRASS_JITTER = 2.9;
-const GRASS_PATCH_DENSITY = 0.96;
-const GRASS_MAX_STEEPNESS = 1.6;
+const GRASS_PATCH_SPACING = 3.1;
+const GRASS_JITTER = 3.4;
+const GRASS_PATCH_DENSITY = 0.985;
+const GRASS_MAX_STEEPNESS = 1.72;
 const GRASS_CHUNK_SIZE = 32;
-const GRASS_RENDER_DISTANCE = 72;
-const GRASS_CLUSTER_RADIUS = 0.8;
-const TREE_PATCH_SPACING = 14;
-const TREE_JITTER = 6.5;
-const TREE_PATCH_DENSITY = 0.72;
-const TREE_MAX_STEEPNESS = 0.95;
+const GRASS_RENDER_DISTANCE = 82;
+const GRASS_CLUSTER_RADIUS = 1.18;
+const TREE_PATCH_SPACING = 10;
+const TREE_JITTER = 7.2;
+const TREE_PATCH_DENSITY = 0.92;
+const TREE_MAX_STEEPNESS = 1.08;
 const TREE_CHUNK_SIZE = 40;
-const TREE_RENDER_DISTANCE = 150;
-const WATER_LEVEL = -2.8;
+const TREE_RENDER_DISTANCE = 172;
+const WATER_LEVEL = -4.4;
+const WATER_SURFACE_Y = WATER_LEVEL + 0.34;
+const BRIDGE_CENTER_X = 0;
+const BRIDGE_CENTER_Z = 0;
+const BRIDGE_DECK_Y = WATER_SURFACE_Y + 1.5;
+const BRIDGE_LENGTH = 74;
+const BRIDGE_WIDTH = 8;
+const BRIDGE_MARGIN = 1.2;
+const FOREST_HOUSE_X = -96;
+const FOREST_HOUSE_Z = 92;
+const FOREST_HOUSE_CLEAR_RADIUS = 20;
 const PLAYER_HEIGHT = 1.55;
 const AVATAR_BALL_RADIUS = 0.75;
 const AVATAR_LABEL_Y = 1.15;
@@ -43,8 +53,8 @@ const DEBUG_NET = new URLSearchParams(window.location.search).get("debugNet") ==
 const WS_PORT = parsePort(import.meta.env.VITE_WS_PORT, 9004);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x87c9ff);
-scene.fog = new THREE.Fog(0x87c9ff, 80, 420);
+scene.background = new THREE.Color(0x4d8f72);
+scene.fog = new THREE.FogExp2(0x5b9974, 0.0038);
 
 const camera = new THREE.PerspectiveCamera(
   BASE_FOV,
@@ -60,11 +70,11 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
 
-const ambient = new THREE.HemisphereLight(0xe8f0ff, 0x344022, 0.62);
+const ambient = new THREE.HemisphereLight(0xc8ffd7, 0x21311b, 0.95);
 scene.add(ambient);
 
-const sun = new THREE.DirectionalLight(0xfff2d9, 1.1);
-sun.position.set(140, 220, 100);
+const sun = new THREE.DirectionalLight(0xfff1b0, 1.35);
+sun.position.set(92, 190, 64);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.left = -150;
@@ -73,7 +83,7 @@ sun.shadow.camera.top = 150;
 sun.shadow.camera.bottom = -150;
 scene.add(sun);
 
-const bounce = new THREE.DirectionalLight(0xbfd2ff, 0.28);
+const bounce = new THREE.DirectionalLight(0x72c88f, 0.48);
 bounce.position.set(-120, 80, -130);
 scene.add(bounce);
 
@@ -95,11 +105,11 @@ terrainGeometry.computeVertexNormals();
 const terrainDetailTexture = createTerrainDetailTexture(renderer);
 
 const terrainMaterial = new THREE.MeshStandardMaterial({
-  color: 0x6f8f58,
+  color: 0x45693a,
   map: terrainDetailTexture,
   bumpMap: terrainDetailTexture,
-  bumpScale: 0.45,
-  roughness: 0.88,
+  bumpScale: 0.6,
+  roughness: 0.94,
   metalness: 0.02,
 });
 
@@ -112,11 +122,17 @@ const forestSystem = createForest();
 scene.add(forestSystem.root);
 const waterSystem = createWater();
 scene.add(waterSystem);
+const bridge = createBridge();
+scene.add(bridge);
+const forestHouse = createForestHouse();
+scene.add(forestHouse);
+const jungleCanopy = createJungleCanopy();
+scene.add(jungleCanopy);
 
 const skyDome = new THREE.Mesh(
   new THREE.SphereGeometry(900, 32, 16),
   new THREE.MeshBasicMaterial({
-    color: 0x94d6ff,
+    color: 0x6fad76,
     side: THREE.BackSide,
   }),
 );
@@ -607,7 +623,7 @@ function syncLocalPlayerFromServer() {
   const z = sample ? sample.z : Number(authoritative.position.z) || 0;
   const y = sample ? sample.y : Number(authoritative.position.y) || 0;
   const terrainY = terrainBaseForSphereAt(x, z, AVATAR_BALL_RADIUS);
-  const worldY = Math.max(terrainY + Math.max(0, y), WATER_LEVEL + 0.34);
+  const worldY = terrainY + resolveSurfaceOffsetY(x, z, y);
   player.position.set(x, worldY + PLAYER_HEIGHT, z);
 }
 
@@ -627,7 +643,7 @@ function syncRenderedPlayersFromServer() {
     const y = Number(position.y) || 0;
     const z = Number(position.z) || 0;
     const terrainY = terrainBaseForSphereAt(x, z, AVATAR_BALL_RADIUS);
-    const worldY = Math.max(terrainY + Math.max(0, y), WATER_LEVEL + 0.34);
+    const worldY = terrainY + resolveSurfaceOffsetY(x, z, y);
     const avatar = getOrCreatePlayerAvatar(playerId);
     avatar.root.position.set(x, worldY + AVATAR_BALL_RADIUS, z);
     updateAvatarRolling(avatar);
@@ -1281,15 +1297,14 @@ window.addEventListener("resize", () => {
 
 function terrainHeight(x, z) {
   const distanceFromCenter = Math.hypot(x, z);
-  const centerRadius = WORLD_SIZE * 0.2;
-  const transition = WORLD_SIZE * 0.25;
+  const centerRadius = WORLD_SIZE * 0.34;
+  const transition = WORLD_SIZE * 0.22;
   const t = THREE.MathUtils.clamp((distanceFromCenter - centerRadius) / transition, 0, 1);
-  const roughness = smoothstep(t);
+  const edgeLift = smoothstep(t);
 
-  const mountains = fbm(x * 0.01, z * 0.01, 4, 2.0, 0.5) * (6.0 + roughness * 11.0);
-  const hills = fbm(x * 0.03, z * 0.03, 3, 2.1, 0.55) * (2.8 + roughness * 3.4);
-  const ripples = fbm(x * 0.085, z * 0.085, 2, 2.0, 0.5) * 0.9;
-  const baseHeight = mountains + hills + ripples;
+  const broad = fbm(x * 0.006, z * 0.006, 2, 2.0, 0.5) * 1.2;
+  const soft = fbm(x * 0.016, z * 0.016, 2, 2.0, 0.5) * 0.55;
+  const baseHeight = 1.9 + broad + soft + edgeLift * 1.8;
   const riverbed = carveRiver(x, z);
   const lakes = carveLakes(x, z);
 
@@ -1319,12 +1334,27 @@ function terrainBaseForSphereAt(x, z, radius) {
   return requiredCenterY - radius - GROUND_CONTACT_VISUAL_BIAS;
 }
 
+function minimumSurfaceOffsetAt(x, z) {
+  const terrainBase = terrainBaseForSphereAt(x, z, AVATAR_BALL_RADIUS);
+  const bridgeSurfaceY = bridgeDeckSurfaceYAt(x, z);
+  if (bridgeSurfaceY === null) {
+    return 0;
+  }
+  return Math.max(0, bridgeSurfaceY - terrainBase);
+}
+
+function resolveSurfaceOffsetY(x, z, rawY) {
+  const minOffset = minimumSurfaceOffsetAt(x, z);
+  const y = Number(rawY) || 0;
+  return Math.max(minOffset, y);
+}
+
 function createGrass() {
   const bladeGeometry = createGrassBladeGeometry();
 
   const material = new THREE.MeshStandardMaterial({
-    color: 0xb9e487,
-    roughness: 0.96,
+    color: 0x8fd15e,
+    roughness: 0.98,
     metalness: 0.0,
     side: THREE.DoubleSide,
     vertexColors: true,
@@ -1358,7 +1388,7 @@ function createGrass() {
 
           const px = x + (rand2(x * 0.11, z * 0.19) * 2 - 1) * GRASS_JITTER;
           const pz = z + (rand2(x * 0.23, z * 0.07) * 2 - 1) * GRASS_JITTER;
-          if (isWaterArea(px, pz)) {
+          if (isWaterArea(px, pz) || isInsideForestHouseClearing(px, pz)) {
             continue;
           }
           const slope = terrainSteepness(px, pz);
@@ -1366,7 +1396,7 @@ function createGrass() {
             continue;
           }
 
-          const clusterCount = 10 + Math.floor(rand2(x * 0.17, z * 0.17) * 9);
+          const clusterCount = 14 + Math.floor(rand2(x * 0.17, z * 0.17) * 14);
           for (let bladeIndex = 0; bladeIndex < clusterCount; bladeIndex += 1) {
             const localSeed = bladeIndex + 1;
             const angle = rand2(x * (0.31 + localSeed), z * (0.29 + localSeed)) * Math.PI * 2;
@@ -1377,7 +1407,7 @@ function createGrass() {
             if (bx < chunkX || bx >= chunkMaxX || bz < chunkZ || bz >= chunkMaxZ) {
               continue;
             }
-            if (isWaterArea(bx, bz)) {
+            if (isWaterArea(bx, bz) || isInsideForestHouseClearing(bx, bz)) {
               continue;
             }
 
@@ -1389,8 +1419,8 @@ function createGrass() {
             const height = terrainHeight(bx, bz);
             position.set(bx, height - 0.01, bz);
 
-            const width = THREE.MathUtils.lerp(0.8, 1.08, rand2(x * (0.41 + localSeed), z * (0.37 + localSeed)));
-            const bladeHeight = THREE.MathUtils.lerp(0.9, 1.28, rand2(x * (0.53 + localSeed), z * (0.59 + localSeed)));
+            const width = THREE.MathUtils.lerp(0.86, 1.2, rand2(x * (0.41 + localSeed), z * (0.37 + localSeed)));
+            const bladeHeight = THREE.MathUtils.lerp(1.05, 1.74, rand2(x * (0.53 + localSeed), z * (0.59 + localSeed)));
             scale.set(width, bladeHeight, 1);
 
             rotation.set(
@@ -1403,11 +1433,11 @@ function createGrass() {
             matrix.compose(position, quaternion, scale);
             matrices.push(matrix.clone());
 
-            color.setRGB(0.75, 0.89, 0.47);
+            color.setRGB(0.42, 0.68, 0.25);
             tint.setRGB(
-              THREE.MathUtils.lerp(0.98, 1.18, rand2(x * (0.83 + localSeed), z * (0.79 + localSeed))),
-              THREE.MathUtils.lerp(1.0, 1.2, rand2(x * (0.97 + localSeed), z * (0.89 + localSeed))),
-              THREE.MathUtils.lerp(0.92, 1.1, rand2(x * (1.09 + localSeed), z * (0.91 + localSeed))),
+              THREE.MathUtils.lerp(0.84, 1.16, rand2(x * (0.83 + localSeed), z * (0.79 + localSeed))),
+              THREE.MathUtils.lerp(0.94, 1.28, rand2(x * (0.97 + localSeed), z * (0.89 + localSeed))),
+              THREE.MathUtils.lerp(0.72, 0.98, rand2(x * (1.09 + localSeed), z * (0.91 + localSeed))),
             );
             colors.push(color.clone().multiply(tint));
           }
@@ -1445,13 +1475,15 @@ function createGrass() {
 
 function createGrassBladeGeometry() {
   const positions = new Float32Array([
-    -0.04, 0.0, 0.0,
-    0.04, 0.0, 0.0,
-    -0.028, 0.2, 0.0,
-    0.028, 0.2, 0.0,
-    -0.018, 0.38, 0.0,
-    0.018, 0.38, 0.0,
-    0.0, 0.58, 0.0,
+    -0.065, 0.0, 0.0,
+    0.065, 0.0, 0.0,
+    -0.052, 0.15, 0.02,
+    0.052, 0.15, -0.02,
+    -0.042, 0.35, 0.026,
+    0.042, 0.35, -0.026,
+    -0.022, 0.52, 0.012,
+    0.022, 0.52, -0.012,
+    0.0, 0.74, 0.0,
   ]);
 
   const indices = [
@@ -1460,6 +1492,8 @@ function createGrassBladeGeometry() {
     2, 3, 4,
     3, 5, 4,
     4, 5, 6,
+    5, 7, 6,
+    6, 7, 8,
   ];
 
   const geometry = new THREE.BufferGeometry();
@@ -1471,15 +1505,27 @@ function createGrassBladeGeometry() {
 
 function createForest() {
   const trunkGeometry = new THREE.CylinderGeometry(0.18, 0.34, 1, 9, 1);
-  const canopyGeometry = new THREE.ConeGeometry(1.1, 1, 9, 1);
+  const canopyGeometry = new THREE.SphereGeometry(1, 10, 8);
+  const lowerCanopyGeometry = new THREE.SphereGeometry(1, 9, 7);
+  const vineGeometry = new THREE.CylinderGeometry(0.018, 0.03, 1, 5, 1);
   const trunkMaterial = new THREE.MeshStandardMaterial({
-    color: 0x6f4d2d,
+    color: 0x5e3d22,
     roughness: 0.94,
     metalness: 0.01,
   });
   const canopyMaterial = new THREE.MeshStandardMaterial({
-    color: 0x2f6f2c,
-    roughness: 0.92,
+    color: 0x285e25,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+  const lowerCanopyMaterial = new THREE.MeshStandardMaterial({
+    color: 0x3f7a28,
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  const vineMaterial = new THREE.MeshStandardMaterial({
+    color: 0x49752b,
+    roughness: 0.98,
     metalness: 0.0,
   });
 
@@ -1497,6 +1543,8 @@ function createForest() {
     for (let chunkZ = worldMin; chunkZ < worldMax; chunkZ += TREE_CHUNK_SIZE) {
       const trunkMatrices = [];
       const canopyMatrices = [];
+      const lowerCanopyMatrices = [];
+      const vineMatrices = [];
 
       const chunkMaxX = Math.min(chunkX + TREE_CHUNK_SIZE, worldMax);
       const chunkMaxZ = Math.min(chunkZ + TREE_CHUNK_SIZE, worldMax);
@@ -1509,7 +1557,7 @@ function createForest() {
 
           const px = x + (rand2(x * 0.13, z * 0.17) * 2 - 1) * TREE_JITTER;
           const pz = z + (rand2(x * 0.19, z * 0.11) * 2 - 1) * TREE_JITTER;
-          if (isWaterArea(px, pz)) {
+          if (isWaterArea(px, pz) || isInsideForestHouseClearing(px, pz)) {
             continue;
           }
           const slope = terrainSteepness(px, pz);
@@ -1519,10 +1567,12 @@ function createForest() {
 
           const groundY = terrainHeight(px, pz);
           const yaw = rand2(x * 0.23, z * 0.29) * Math.PI * 2;
-          const trunkHeight = THREE.MathUtils.lerp(9.5, 16.5, rand2(x * 0.31, z * 0.37));
-          const trunkWidth = THREE.MathUtils.lerp(0.75, 1.2, rand2(x * 0.41, z * 0.47));
-          const crownHeight = THREE.MathUtils.lerp(5.4, 9.8, rand2(x * 0.53, z * 0.59));
-          const crownWidth = THREE.MathUtils.lerp(3.8, 5.9, rand2(x * 0.61, z * 0.67));
+          const trunkHeight = THREE.MathUtils.lerp(13.5, 24, rand2(x * 0.31, z * 0.37));
+          const trunkWidth = THREE.MathUtils.lerp(0.9, 1.7, rand2(x * 0.41, z * 0.47));
+          const crownHeight = THREE.MathUtils.lerp(5.8, 10.8, rand2(x * 0.53, z * 0.59));
+          const crownWidth = THREE.MathUtils.lerp(4.8, 8.8, rand2(x * 0.61, z * 0.67));
+          const lowerCrownHeight = crownHeight * THREE.MathUtils.lerp(0.65, 0.95, rand2(x * 0.79, z * 0.83));
+          const lowerCrownWidth = crownWidth * THREE.MathUtils.lerp(0.82, 1.08, rand2(x * 0.89, z * 0.97));
 
           rotation.set(0, yaw, 0);
           quaternion.setFromEuler(rotation);
@@ -1532,10 +1582,30 @@ function createForest() {
           matrix.compose(position, quaternion, scale);
           trunkMatrices.push(matrix.clone());
 
-          position.set(px, groundY + trunkHeight + crownHeight * 0.38, pz);
-          scale.set(crownWidth, crownHeight, crownWidth);
+          position.set(px, groundY + trunkHeight + crownHeight * 0.2, pz);
+          scale.set(crownWidth, crownHeight * 0.62, crownWidth * 0.92);
           matrix.compose(position, quaternion, scale);
           canopyMatrices.push(matrix.clone());
+
+          position.set(px, groundY + trunkHeight + crownHeight * 0.54, pz);
+          scale.set(lowerCrownWidth * 0.88, lowerCrownHeight * 0.5, lowerCrownWidth);
+          matrix.compose(position, quaternion, scale);
+          lowerCanopyMatrices.push(matrix.clone());
+
+          if (rand2(x * 1.07, z * 1.13) > 0.34) {
+            position.set(
+              px + THREE.MathUtils.lerp(-1.2, 1.2, rand2(x * 1.17, z * 1.23)),
+              groundY + trunkHeight * THREE.MathUtils.lerp(0.48, 0.72, rand2(x * 1.29, z * 1.31)),
+              pz + THREE.MathUtils.lerp(-1.2, 1.2, rand2(x * 1.37, z * 1.41)),
+            );
+            scale.set(
+              THREE.MathUtils.lerp(0.85, 1.25, rand2(x * 1.43, z * 1.47)),
+              THREE.MathUtils.lerp(4.4, 8.8, rand2(x * 1.53, z * 1.59)),
+              THREE.MathUtils.lerp(0.85, 1.25, rand2(x * 1.61, z * 1.67)),
+            );
+            matrix.compose(position, quaternion, scale);
+            vineMatrices.push(matrix.clone());
+          }
         }
       }
 
@@ -1553,18 +1623,42 @@ function createForest() {
       canopies.receiveShadow = true;
       canopies.frustumCulled = false;
 
+      const lowerCanopies = new THREE.InstancedMesh(
+        lowerCanopyGeometry,
+        lowerCanopyMaterial,
+        lowerCanopyMatrices.length,
+      );
+      lowerCanopies.castShadow = true;
+      lowerCanopies.receiveShadow = true;
+      lowerCanopies.frustumCulled = false;
+
+      const vines = new THREE.InstancedMesh(vineGeometry, vineMaterial, vineMatrices.length);
+      vines.castShadow = true;
+      vines.receiveShadow = true;
+      vines.frustumCulled = false;
+
       for (let i = 0; i < trunkMatrices.length; i += 1) {
         trunks.setMatrixAt(i, trunkMatrices[i]);
         canopies.setMatrixAt(i, canopyMatrices[i]);
       }
+      for (let i = 0; i < lowerCanopyMatrices.length; i += 1) {
+        lowerCanopies.setMatrixAt(i, lowerCanopyMatrices[i]);
+      }
+      for (let i = 0; i < vineMatrices.length; i += 1) {
+        vines.setMatrixAt(i, vineMatrices[i]);
+      }
 
       trunks.instanceMatrix.needsUpdate = true;
       canopies.instanceMatrix.needsUpdate = true;
+      lowerCanopies.instanceMatrix.needsUpdate = true;
+      vines.instanceMatrix.needsUpdate = true;
 
-      root.add(trunks, canopies);
+      root.add(trunks, canopies, lowerCanopies, vines);
       chunks.push({
         trunks,
         canopies,
+        lowerCanopies,
+        vines,
         centerX: chunkX + (chunkMaxX - chunkX) * 0.5,
         centerZ: chunkZ + (chunkMaxZ - chunkZ) * 0.5,
       });
@@ -1577,10 +1671,12 @@ function createForest() {
 function createWater() {
   const root = new THREE.Group();
   const waterMaterial = new THREE.MeshStandardMaterial({
-    color: 0x1f4e78,
-    roughness: 0.1,
-    metalness: 0.12,
+    color: 0x255b3c,
+    roughness: 0.18,
+    metalness: 0.08,
     side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.92,
   });
 
   const riverShape = new THREE.Shape();
@@ -1608,7 +1704,7 @@ function createWater() {
 
   const riverGeometry = createWaterVolumeGeometry(riverShape, 8);
   const river = new THREE.Mesh(riverGeometry, waterMaterial);
-  river.position.y = WATER_LEVEL + 0.34;
+  river.position.y = WATER_SURFACE_Y;
   river.receiveShadow = true;
   river.castShadow = true;
   root.add(river);
@@ -1639,10 +1735,202 @@ function createWater() {
 
     const geometry = createWaterVolumeGeometry(lakeShape, 9);
     const mesh = new THREE.Mesh(geometry, waterMaterial);
-    mesh.position.set(lake.x, WATER_LEVEL + 0.32, lake.z);
+    mesh.position.set(lake.x, WATER_SURFACE_Y - 0.02, lake.z);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
     root.add(mesh);
+  }
+
+  return root;
+}
+
+function createBridge() {
+  const root = new THREE.Group();
+  root.position.set(BRIDGE_CENTER_X, BRIDGE_DECK_Y, BRIDGE_CENTER_Z);
+
+  const deck = new THREE.Mesh(
+    new THREE.BoxGeometry(BRIDGE_WIDTH, 0.8, BRIDGE_LENGTH),
+    new THREE.MeshStandardMaterial({
+      color: 0x7a522c,
+      roughness: 0.96,
+      metalness: 0.02,
+    }),
+  );
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  root.add(deck);
+
+  const railMaterial = new THREE.MeshStandardMaterial({
+    color: 0x5d3b1f,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const railGeometry = new THREE.BoxGeometry(0.36, 1.2, BRIDGE_LENGTH);
+  const leftRail = new THREE.Mesh(railGeometry, railMaterial);
+  leftRail.position.set(-(BRIDGE_WIDTH * 0.5) - 0.28, 0.72, 0);
+  leftRail.castShadow = true;
+  leftRail.receiveShadow = true;
+  const rightRail = leftRail.clone();
+  rightRail.position.x *= -1;
+  root.add(leftRail, rightRail);
+
+  const postGeometry = new THREE.BoxGeometry(0.34, 2.4, 0.34);
+  for (let z = -BRIDGE_LENGTH * 0.5 + 3; z <= BRIDGE_LENGTH * 0.5 - 3; z += 6) {
+    const leftPost = new THREE.Mesh(postGeometry, railMaterial);
+    leftPost.position.set(-(BRIDGE_WIDTH * 0.5) - 0.28, -0.1, z);
+    leftPost.castShadow = true;
+    leftPost.receiveShadow = true;
+    const rightPost = leftPost.clone();
+    rightPost.position.x *= -1;
+    root.add(leftPost, rightPost);
+  }
+
+  return root;
+}
+
+function createForestHouse() {
+  const root = new THREE.Group();
+  const groundY = terrainHeight(FOREST_HOUSE_X, FOREST_HOUSE_Z);
+  root.position.set(FOREST_HOUSE_X, groundY + 0.2, FOREST_HOUSE_Z);
+  root.rotation.y = -0.42;
+
+  const wallMaterial = new THREE.MeshStandardMaterial({
+    color: 0x7c633a,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const roofMaterial = new THREE.MeshStandardMaterial({
+    color: 0x4f2d16,
+    roughness: 0.92,
+    metalness: 0.03,
+  });
+  const trimMaterial = new THREE.MeshStandardMaterial({
+    color: 0xd1c08f,
+    roughness: 0.9,
+    metalness: 0.02,
+  });
+  const darkWoodMaterial = new THREE.MeshStandardMaterial({
+    color: 0x4b341c,
+    roughness: 0.95,
+    metalness: 0.02,
+  });
+  const glassMaterial = new THREE.MeshStandardMaterial({
+    color: 0xc6f3c6,
+    emissive: 0x7ecf80,
+    emissiveIntensity: 0.15,
+    roughness: 0.18,
+    metalness: 0.08,
+  });
+
+  const platform = new THREE.Mesh(
+    new THREE.BoxGeometry(20, 1.2, 16),
+    darkWoodMaterial,
+  );
+  platform.position.set(0, 0.6, 0);
+  platform.castShadow = true;
+  platform.receiveShadow = true;
+  root.add(platform);
+
+  const mainBody = new THREE.Mesh(
+    new THREE.BoxGeometry(15, 9, 11),
+    wallMaterial,
+  );
+  mainBody.position.set(0, 6.1, -1.2);
+  mainBody.castShadow = true;
+  mainBody.receiveShadow = true;
+  root.add(mainBody);
+
+  const porch = new THREE.Mesh(
+    new THREE.BoxGeometry(18, 0.8, 5.5),
+    trimMaterial,
+  );
+  porch.position.set(0, 1.4, 8.4);
+  porch.castShadow = true;
+  porch.receiveShadow = true;
+  root.add(porch);
+
+  const roof = new THREE.Mesh(
+    new THREE.ConeGeometry(13.5, 6.5, 4),
+    roofMaterial,
+  );
+  roof.position.set(0, 13.2, -1.2);
+  roof.rotation.y = Math.PI * 0.25;
+  roof.castShadow = true;
+  roof.receiveShadow = true;
+  root.add(roof);
+
+  const upperRoof = new THREE.Mesh(
+    new THREE.ConeGeometry(9.2, 4.4, 4),
+    roofMaterial,
+  );
+  upperRoof.position.set(0, 16.9, -1.2);
+  upperRoof.rotation.y = Math.PI * 0.25;
+  upperRoof.castShadow = true;
+  upperRoof.receiveShadow = true;
+  root.add(upperRoof);
+
+  const door = new THREE.Mesh(
+    new THREE.BoxGeometry(2.6, 5.2, 0.3),
+    darkWoodMaterial,
+  );
+  door.position.set(0, 4.1, 4.46);
+  door.castShadow = true;
+  door.receiveShadow = true;
+  root.add(door);
+
+  const awning = new THREE.Mesh(
+    new THREE.BoxGeometry(5.2, 0.3, 1.6),
+    roofMaterial,
+  );
+  awning.position.set(0, 7.3, 5.3);
+  awning.castShadow = true;
+  awning.receiveShadow = true;
+  root.add(awning);
+
+  const porchRoof = new THREE.Mesh(
+    new THREE.BoxGeometry(18.8, 0.45, 4.2),
+    roofMaterial,
+  );
+  porchRoof.position.set(0, 8.6, 7.8);
+  porchRoof.rotation.x = -0.16;
+  porchRoof.castShadow = true;
+  porchRoof.receiveShadow = true;
+  root.add(porchRoof);
+
+  const supportGeometry = new THREE.BoxGeometry(0.65, 7.2, 0.65);
+  for (const x of [-7.6, -2.8, 2.8, 7.6]) {
+    const support = new THREE.Mesh(supportGeometry, darkWoodMaterial);
+    support.position.set(x, 4.4, 8.35);
+    support.castShadow = true;
+    support.receiveShadow = true;
+    root.add(support);
+  }
+
+  const sideWindowGeometry = new THREE.BoxGeometry(2.4, 2.8, 0.28);
+  for (const x of [-4.8, 4.8]) {
+    const frontWindow = new THREE.Mesh(sideWindowGeometry, glassMaterial);
+    frontWindow.position.set(x, 5.4, 4.43);
+    const backWindow = frontWindow.clone();
+    backWindow.position.z = -6.83;
+    root.add(frontWindow, backWindow);
+  }
+
+  const longWindowGeometry = new THREE.BoxGeometry(0.28, 2.8, 2.8);
+  for (const z of [-4.4, -0.7, 3.0]) {
+    const leftWindow = new THREE.Mesh(longWindowGeometry, glassMaterial);
+    leftWindow.position.set(-7.63, 5.4, z);
+    const rightWindow = leftWindow.clone();
+    rightWindow.position.x = 7.63;
+    root.add(leftWindow, rightWindow);
+  }
+
+  const stairGeometry = new THREE.BoxGeometry(4.6, 0.4, 1.2);
+  for (let i = 0; i < 4; i += 1) {
+    const stair = new THREE.Mesh(stairGeometry, trimMaterial);
+    stair.position.set(0, 1.1 - i * 0.34, 11.1 + i * 0.95);
+    stair.castShadow = true;
+    stair.receiveShadow = true;
+    root.add(stair);
   }
 
   return root;
@@ -1663,21 +1951,21 @@ function carveRiver(x, z) {
   const centerZ = riverCenterZ(x);
   const halfWidth = riverHalfWidth(x);
   const normalizedDistance = Math.abs(z - centerZ) / halfWidth;
-  if (normalizedDistance >= 1.4) {
+  if (normalizedDistance >= 1.15) {
     return Infinity;
   }
 
   const channel = smoothPulse(1 - THREE.MathUtils.clamp(normalizedDistance, 0, 1));
-  const bank = smoothPulse(1 - THREE.MathUtils.clamp((normalizedDistance - 1) / 0.4, 0, 1));
-  return WATER_LEVEL - 3.6 * channel - 0.8 * bank;
+  const bank = smoothPulse(1 - THREE.MathUtils.clamp((normalizedDistance - 1) / 0.15, 0, 1));
+  return WATER_LEVEL - 0.72 * channel - 0.12 * bank;
 }
 
 function carveLakes(x, z) {
   const lakes = [
-    { x: -168, z: -112, radiusX: 44, radiusZ: 32, floor: WATER_LEVEL - 4.6, shore: 18, rotation: 0.28 },
-    { x: 146, z: -134, radiusX: 38, radiusZ: 29, floor: WATER_LEVEL - 4.2, shore: 16, rotation: -0.42 },
-    { x: -126, z: 128, radiusX: 34, radiusZ: 36, floor: WATER_LEVEL - 4.0, shore: 17, rotation: 0.16 },
-    { x: 124, z: 106, radiusX: 48, radiusZ: 31, floor: WATER_LEVEL - 4.8, shore: 20, rotation: -0.24 },
+    { x: -168, z: -112, radiusX: 44, radiusZ: 32, floor: WATER_LEVEL - 0.66, shore: 10, rotation: 0.28 },
+    { x: 146, z: -134, radiusX: 38, radiusZ: 29, floor: WATER_LEVEL - 0.66, shore: 10, rotation: -0.42 },
+    { x: -126, z: 128, radiusX: 34, radiusZ: 36, floor: WATER_LEVEL - 0.62, shore: 10, rotation: 0.16 },
+    { x: 124, z: 106, radiusX: 48, radiusZ: 31, floor: WATER_LEVEL - 0.72, shore: 11, rotation: -0.24 },
   ];
 
   let carvedHeight = Infinity;
@@ -1689,28 +1977,47 @@ function carveLakes(x, z) {
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
     const normalized = Math.hypot(lx / lake.radiusX, lz / lake.radiusZ);
-    if (normalized > 1.5) {
+    if (normalized > 1.18) {
       continue;
     }
 
     const basin = smoothPulse(1 - THREE.MathUtils.clamp(normalized, 0, 1));
     const shore = 1 - THREE.MathUtils.clamp((normalized - 1) / (lake.shore / Math.max(lake.radiusX, lake.radiusZ)), 0, 1);
-    carvedHeight = Math.min(carvedHeight, lake.floor * basin + (WATER_LEVEL - 0.3) * (1 - basin) - 1.1 * shore);
+    carvedHeight = Math.min(
+      carvedHeight,
+      lake.floor * basin + (WATER_LEVEL + 0.06) * (1 - basin) - 0.1 * shore,
+    );
   }
 
   return carvedHeight;
 }
 
 function riverCenterZ(x) {
-  return Math.sin(x * 0.012) * 46 + Math.sin(x * 0.031) * 18;
+  return Math.sin(x * 0.01) * 18 + Math.sin(x * 0.024) * 7;
 }
 
 function riverHalfWidth(x) {
-  return 24 + Math.sin(x * 0.018 + 0.9) * 5 + Math.sin(x * 0.041) * 3;
+  return 28 + Math.sin(x * 0.014 + 0.9) * 2;
 }
 
 function isWaterArea(x, z) {
   return terrainHeight(x, z) <= WATER_LEVEL + 0.2;
+}
+
+function isInsideForestHouseClearing(x, z) {
+  return Math.hypot(x - FOREST_HOUSE_X, z - FOREST_HOUSE_Z) < FOREST_HOUSE_CLEAR_RADIUS;
+}
+
+function bridgeDeckSurfaceYAt(x, z) {
+  const localX = x - BRIDGE_CENTER_X;
+  const localZ = z - BRIDGE_CENTER_Z;
+  if (Math.abs(localX) > (BRIDGE_WIDTH * 0.5) + BRIDGE_MARGIN) {
+    return null;
+  }
+  if (Math.abs(localZ) > (BRIDGE_LENGTH * 0.5) + BRIDGE_MARGIN) {
+    return null;
+  }
+  return BRIDGE_DECK_Y + 0.4;
 }
 
 function fbm(x, z, octaves, lacunarity, gain) {
@@ -1784,6 +2091,8 @@ function updateForestVisibility(targetPosition) {
     const visible = (dx * dx) + (dz * dz) <= maxDistanceSq;
     chunk.trunks.visible = visible;
     chunk.canopies.visible = visible;
+    chunk.lowerCanopies.visible = visible;
+    chunk.vines.visible = visible;
   }
 }
 
@@ -1843,7 +2152,7 @@ function createTerrainDetailTexture(rendererInstance) {
     return null;
   }
 
-  ctx.fillStyle = "#8aac70";
+  ctx.fillStyle = "#587d43";
   ctx.fillRect(0, 0, size, size);
 
   // Macro checker gives better motion perception than fine noise alone.
@@ -1851,20 +2160,20 @@ function createTerrainDetailTexture(rendererInstance) {
   for (let y = 0; y < size; y += macro) {
     for (let x = 0; x < size; x += macro) {
       const even = ((x / macro) + (y / macro)) % 2 === 0;
-      ctx.fillStyle = even ? "rgba(120, 152, 96, 0.22)" : "rgba(86, 120, 68, 0.22)";
+      ctx.fillStyle = even ? "rgba(77, 111, 59, 0.28)" : "rgba(40, 71, 29, 0.26)";
       ctx.fillRect(x, y, macro, macro);
     }
   }
 
-  for (let i = 0; i < 3600; i += 1) {
+  for (let i = 0; i < 5200; i += 1) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const shade = 112 + Math.floor(Math.random() * 72);
-    ctx.fillStyle = `rgb(${shade - 22}, ${shade}, ${shade - 28})`;
+    const shade = 72 + Math.floor(Math.random() * 56);
+    ctx.fillStyle = `rgb(${shade - 28}, ${shade}, ${shade - 18})`;
     ctx.fillRect(x, y, 1, 1);
   }
 
-  ctx.strokeStyle = "rgba(55, 82, 44, 0.45)";
+  ctx.strokeStyle = "rgba(31, 55, 26, 0.48)";
   ctx.lineWidth = 1;
   for (let i = -size; i < size * 2; i += 20) {
     ctx.beginPath();
@@ -1873,7 +2182,7 @@ function createTerrainDetailTexture(rendererInstance) {
     ctx.stroke();
   }
 
-  ctx.strokeStyle = "rgba(132, 170, 108, 0.22)";
+  ctx.strokeStyle = "rgba(110, 158, 80, 0.18)";
   for (let i = 0; i <= size; i += 32) {
     ctx.beginPath();
     ctx.moveTo(0, i);
@@ -1888,4 +2197,35 @@ function createTerrainDetailTexture(rendererInstance) {
   texture.repeat.set(56, 56);
   texture.anisotropy = rendererInstance.capabilities.getMaxAnisotropy();
   return texture;
+}
+
+function createJungleCanopy() {
+  const root = new THREE.Group();
+  const leafGeometry = new THREE.SphereGeometry(1, 8, 6);
+  const leafMaterial = new THREE.MeshBasicMaterial({
+    color: 0x1f4d26,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  });
+
+  for (let i = 0; i < 220; i += 1) {
+    const leaf = new THREE.Mesh(leafGeometry, leafMaterial);
+    const radius = THREE.MathUtils.lerp(18, WORLD_SIZE * 0.46, rand2(i * 1.31, i * 1.79));
+    const angle = rand2(i * 2.13, i * 2.47) * Math.PI * 2;
+    leaf.position.set(
+      Math.cos(angle) * radius,
+      THREE.MathUtils.lerp(34, 74, rand2(i * 2.81, i * 3.17)),
+      Math.sin(angle) * radius,
+    );
+    const horizontalScale = THREE.MathUtils.lerp(10, 28, rand2(i * 3.59, i * 3.83));
+    leaf.scale.set(
+      horizontalScale,
+      THREE.MathUtils.lerp(2.8, 6.8, rand2(i * 4.19, i * 4.43)),
+      horizontalScale * THREE.MathUtils.lerp(0.7, 1.25, rand2(i * 4.71, i * 4.97)),
+    );
+    root.add(leaf);
+  }
+
+  return root;
 }
