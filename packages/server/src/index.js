@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WorldState } from "./world-state.js";
+import { createStaticCityColliders } from "./city-layout.js";
 
 const TICK_HZ = 20;
 const tickMs = Math.round(1000 / TICK_HZ);
@@ -35,6 +36,7 @@ const SIMULATION_CONFIG = {
   boostFrictionMultiplier: 0.45,
   boostDurationSeconds: 15.0,
   boostCooldownSeconds: 10.0,
+  staticColliders: createStaticCityColliders(),
 };
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const PORT = Number(process.env.PORT || 9004);

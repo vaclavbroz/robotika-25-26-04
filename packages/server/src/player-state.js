@@ -171,6 +171,7 @@ export class PlayerState {
     }
 
     this.enforceWorldBounds(config);
+    this.resolveStaticCollisions(config);
   }
 
   enforceWorldBounds(config) {
@@ -201,6 +202,24 @@ export class PlayerState {
       boostCooldownRemainingSeconds: this.boostCooldownRemainingSeconds,
       avatar: this.avatar,
     };
+  }
+
+  resolveStaticCollisions(config) {
+    const colliders = Array.isArray(config.staticColliders) ? config.staticColliders : [];
+    const radius = config.playerCollisionRadius ?? 0.75;
+    const tiny = 1e-6;
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (const collider of colliders) {
+        if (collider?.kind === "box") {
+          resolveBoxCollision(this, collider, radius, tiny);
+          continue;
+        }
+        if (collider?.kind === "circle") {
+          resolveCircleCollision(this, collider, radius, tiny);
+        }
+      }
+    }
   }
 }
 
@@ -243,6 +262,85 @@ function clampHorizontalSpeed(velocity, maxSpeed) {
   const scale = maxSpeed / horizontalSpeed;
   velocity.x *= scale;
   velocity.z *= scale;
+}
+
+function resolveBoxCollision(player, collider, radius, tiny) {
+  const nearestX = clamp(player.position.x, collider.minX, collider.maxX);
+  const nearestZ = clamp(player.position.z, collider.minZ, collider.maxZ);
+  let dx = player.position.x - nearestX;
+  let dz = player.position.z - nearestZ;
+  let distanceSq = dx * dx + dz * dz;
+  if (distanceSq >= radius * radius) {
+    return;
+  }
+
+  if (distanceSq <= tiny) {
+    const leftGap = Math.abs(player.position.x - collider.minX);
+    const rightGap = Math.abs(collider.maxX - player.position.x);
+    const topGap = Math.abs(player.position.z - collider.minZ);
+    const bottomGap = Math.abs(collider.maxZ - player.position.z);
+    const minGap = Math.min(leftGap, rightGap, topGap, bottomGap);
+
+    if (minGap === leftGap) {
+      player.position.x = collider.minX - radius;
+      player.velocity.x = Math.min(0, player.velocity.x);
+      return;
+    }
+    if (minGap === rightGap) {
+      player.position.x = collider.maxX + radius;
+      player.velocity.x = Math.max(0, player.velocity.x);
+      return;
+    }
+    if (minGap === topGap) {
+      player.position.z = collider.minZ - radius;
+      player.velocity.z = Math.min(0, player.velocity.z);
+      return;
+    }
+
+    player.position.z = collider.maxZ + radius;
+    player.velocity.z = Math.max(0, player.velocity.z);
+    return;
+  }
+
+  const distance = Math.sqrt(distanceSq);
+  const penetration = radius - distance;
+  dx /= distance;
+  dz /= distance;
+  player.position.x += dx * penetration;
+  player.position.z += dz * penetration;
+  if (Math.abs(dx) >= Math.abs(dz)) {
+    player.velocity.x = 0;
+    return;
+  }
+  player.velocity.z = 0;
+}
+
+function resolveCircleCollision(player, collider, radius, tiny) {
+  const dx = player.position.x - collider.x;
+  const dz = player.position.z - collider.z;
+  const combinedRadius = radius + collider.radius;
+  const distanceSq = dx * dx + dz * dz;
+  if (distanceSq >= combinedRadius * combinedRadius) {
+    return;
+  }
+
+  if (distanceSq <= tiny) {
+    player.position.x = collider.x + combinedRadius;
+    player.velocity.x = Math.max(0, player.velocity.x);
+    return;
+  }
+
+  const distance = Math.sqrt(distanceSq);
+  const penetration = combinedRadius - distance;
+  const nx = dx / distance;
+  const nz = dz / distance;
+  player.position.x += nx * penetration;
+  player.position.z += nz * penetration;
+  if (Math.abs(nx) >= Math.abs(nz)) {
+    player.velocity.x = 0;
+    return;
+  }
+  player.velocity.z = 0;
 }
 
 function normalizeStick(x, z) {
